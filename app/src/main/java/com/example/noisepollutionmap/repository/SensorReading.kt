@@ -14,4 +14,11 @@ data class SensorReading(
         zone = zone,
         timestamp = timestamp
     )
+
+    fun toRecord(actionTriggered: Boolean): SensorRecord = SensorRecord(
+        timestamp = timestamp,
+        sensorValue = db,
+        actionTriggered = actionTriggered,
+        synced = false
+    )
 }

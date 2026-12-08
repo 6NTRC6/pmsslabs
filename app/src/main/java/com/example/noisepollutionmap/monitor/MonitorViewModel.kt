@@ -93,33 +93,31 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
                         autoAlertActive = decision.isThresholdExceeded
                     )
                 }
-                maybeUpload(db, zone)
+                maybeSave(db, zone, decision.isThresholdExceeded)
             }
         }
     }
 
-    private fun maybeUpload(db: Float, zone: NoiseZone) {
+    private fun maybeSave(db: Float, zone: NoiseZone, actionTriggered: Boolean) {
         val now = System.currentTimeMillis()
         val timeElapsed = now - lastUploadTimeMs
-        val deltaReached = abs(db - lastUploadedDb) >= 5f && timeElapsed >= 2_000L
-        val intervalReached = timeElapsed >= 5_000L
+        val deltaReached = abs(db - lastUploadedDb) >= 4f && timeElapsed >= 1_000L
+        val intervalReached = timeElapsed >= 2_500L
 
         if ((intervalReached || deltaReached) && uploadJob?.isActive != true) {
             lastUploadTimeMs = now
             lastUploadedDb = db
-            uploadReading(
-                SensorReading(
-                    db = db,
-                    zone = zone.name
-                )
+            saveReading(
+                reading = SensorReading(db = db, zone = zone.name),
+                actionTriggered = actionTriggered
             )
         }
     }
 
-    private fun uploadReading(reading: SensorReading) {
+    private fun saveReading(reading: SensorReading, actionTriggered: Boolean) {
         _state.update { it.copy(syncStatus = SyncStatus.SYNCING) }
         uploadJob = viewModelScope.launch {
-            repository.save(reading)
+            repository.save(reading, actionTriggered)
                 .onSuccess {
                     offlineNotified = false
                     _state.update { it.copy(syncStatus = SyncStatus.SYNCED) }
@@ -128,7 +126,7 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { it.copy(syncStatus = SyncStatus.PENDING) }
                     if (!offlineNotified) {
                         offlineNotified = true
-                        _events.send(MonitorEvent.ShowMessage("Немає інтернету — статус Pending"))
+                        _events.send(MonitorEvent.ShowMessage("Збережено локально (немає мережі)"))
                     }
                 }
         }

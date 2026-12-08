@@ -27,12 +27,16 @@ import com.example.noisepollutionmap.monitor.MonitorViewModel
 import com.example.noisepollutionmap.ui.theme.NoisePollutionMapTheme
 import com.example.noisepollutionmap.actuator.ActuatorScreen
 import com.example.noisepollutionmap.actuator.ActuatorViewModel
+import com.example.noisepollutionmap.analytics.AnalyticsScreen
+import com.example.noisepollutionmap.analytics.AnalyticsViewModel
 
 class MainActivity : ComponentActivity() {
 
     private val monitorVm: MonitorViewModel by viewModels()
     private val bleVm: BleViewModel by viewModels()
     private val actuatorVm: ActuatorViewModel by viewModels()
+    private val analyticsVm: AnalyticsViewModel by viewModels()
+
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,7 +45,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             NoisePollutionMapTheme {
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-                val tabs = listOf("Монітор", "BLE Hub", "Актуатори")
+                val tabs = listOf("Монітор", "BLE Hub", "Актуатори", "Аналітика")
                 val monitorState by monitorVm.state.collectAsStateWithLifecycle()
 
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -68,6 +72,7 @@ class MainActivity : ComponentActivity() {
                                 currentDb = monitorState.currentDb,
                                 autoAlertActive = monitorState.autoAlertActive
                             )
+                            3 -> AnalyticsScreen(vm = analyticsVm)
                         }
                     }
                 }
