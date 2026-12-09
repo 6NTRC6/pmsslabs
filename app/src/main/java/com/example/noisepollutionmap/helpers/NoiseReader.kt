@@ -19,6 +19,11 @@ import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
 
+data class NoiseFrame(
+    val db: Float,
+    val pcmFloat: FloatArray
+)
+
 class NoiseReader(private val context: Context) {
 
     fun hasPermission(): Boolean {
@@ -28,10 +33,10 @@ class NoiseReader(private val context: Context) {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun readings(): Flow<Float> = flow {
+    fun readings(): Flow<NoiseFrame> = flow {
         if (!hasPermission()) return@flow
 
-        val sampleRate = 48000 // Matches native PC mic rate (reduces emulator drift)
+        val sampleRate = 48000 // Matches native PC/device mic rate (prevents attenuation & drift)
         val channelConfig = AudioFormat.CHANNEL_IN_MONO
         val audioFormat = AudioFormat.ENCODING_PCM_16BIT
 
@@ -61,26 +66,48 @@ class NoiseReader(private val context: Context) {
                 var lastEmitTime = 0L
                 var consecutiveZeroChunks = 0
 
+                // 3:1 downsampling state (48 kHz -> 16 kHz for YAMNet)
+                var sum3 = 0f
+                var count3 = 0
+                val pending16k = ArrayList<Float>(2048)
+
                 while (currentCoroutineContext().isActive) {
                     val readCount = audioRecord.read(readBuffer, 0, readBuffer.size)
 
                     if (readCount > 0) {
-                        // Detect if emulator HAL silently froze and started sending pure 0s
                         val hasSignal = (0 until readCount).any { abs(readBuffer[it].toInt()) > 0 }
                         if (!hasSignal) {
                             consecutiveZeroChunks++
-                            if (consecutiveZeroChunks >= 50) { // ~2 seconds of dead digital silence
+                            if (consecutiveZeroChunks >= 50) {
                                 Log.w("NoiseReader", "Silent stream detected (emulator HAL stall), restarting AudioRecord...")
-                                break // Exits inner loop -> finally releases -> outer loop restarts AudioRecord
+                                break
                             }
                         } else {
                             consecutiveZeroChunks = 0
                         }
 
+                        // Accumulate continuous 16 kHz audio without dropping frames between UI emits
+                        for (i in 0 until readCount) {
+                            sum3 += readBuffer[i] / 32768f
+                            count3++
+                            if (count3 == 3) {
+                                pending16k.add((sum3 / 3f).coerceIn(-1f, 1f))
+                                sum3 = 0f
+                                count3 = 0
+                            }
+                        }
+
                         val now = System.currentTimeMillis()
                         if (now - lastEmitTime >= 100L) {
                             lastEmitTime = now
-                            emit(calculateDecibels(readBuffer, readCount))
+                            val chunk16k = pending16k.toFloatArray()
+                            pending16k.clear()
+                            emit(
+                                NoiseFrame(
+                                    db = calculateDecibels(readBuffer, readCount),
+                                    pcmFloat = chunk16k
+                                )
+                            )
                         }
                     } else if (readCount < 0) {
                         Log.w("NoiseReader", "AudioRecord read error: $readCount")

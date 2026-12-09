@@ -4,8 +4,11 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.noisepollutionmap.NoiseApplication
-import com.example.noisepollutionmap.helpers.NoiseReader
+import com.example.noisepollutionmap.helpers.AiNoiseState
+import com.example.noisepollutionmap.helpers.CircularAudioBuffer
 import com.example.noisepollutionmap.helpers.DecisionEngine
+import com.example.noisepollutionmap.helpers.NoiseClassifier
+import com.example.noisepollutionmap.helpers.NoiseReader
 import com.example.noisepollutionmap.repository.SensorReading
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -24,6 +27,9 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = appInstance.sensorRepository
     private val actuator = appInstance.smartActuator
     private val decisionEngine = DecisionEngine(criticalThresholdDb = 75f)
+    private val audioBuffer = CircularAudioBuffer(capacity = 15_600)
+    private val noiseClassifier = NoiseClassifier(app)
+
     private val _state = MutableStateFlow(
         MonitorState(hasPermission = noiseReader.hasPermission())
     )
@@ -34,10 +40,12 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
 
     private var sensorJob: Job? = null
     private var uploadJob: Job? = null
+    private var inferenceJob: Job? = null
     private var lastUploadTimeMs: Long = 0L
     private var lastUploadedDb: Float = -100f
+    private var lastInferenceTimeMs: Long = 0L
+    private var lastAiAnomalyTriggerMs: Long = 0L
     private var offlineNotified: Boolean = false
-
 
     fun onAction(action: MonitorAction) {
         when (action) {
@@ -69,11 +77,19 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
 
         if (!granted || sensorJob != null) return
 
+        audioBuffer.clear()
         _state.update { it.copy(isListening = true) }
         sensorJob = viewModelScope.launch {
-            noiseReader.readings().collect { db ->
+            noiseReader.readings().collect { frame ->
+                val db = frame.db
                 val zone = classifyNoise(db)
                 val decision = decisionEngine.evaluate(db)
+
+                audioBuffer.append(frame.pcmFloat)
+                maybeRunInference()
+
+                val aiAnomaly = _state.value.aiPrediction.state == AiNoiseState.ANOMALY
+                val alertActive = decision.isThresholdExceeded || aiAnomaly
 
                 if (decision.shouldTriggerAlarm) {
                     actuator.triggerAlarm()
@@ -81,7 +97,7 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
                     viewModelScope.launch {
                         _events.send(MonitorEvent.ShowMessage("Тривога! Перевищено поріг 75 dB"))
                     }
-                } else if (!decision.isThresholdExceeded && _state.value.autoAlertActive) {
+                } else if (!alertActive && _state.value.autoAlertActive) {
                     actuator.toggleFlashlight(false)
                 }
 
@@ -90,19 +106,56 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
                         currentDb = db,
                         peakDb = maxOf(current.peakDb, db),
                         noiseZone = zone,
-                        autoAlertActive = decision.isThresholdExceeded
+                        autoAlertActive = alertActive
                     )
                 }
-                maybeSave(db, zone, decision.isThresholdExceeded)
+                maybeSave(db, zone, alertActive)
             }
+        }
+    }
+
+    private fun maybeRunInference() {
+        val now = System.currentTimeMillis()
+        if (!audioBuffer.isReady() || now - lastInferenceTimeMs < 1_000L || inferenceJob?.isActive == true) {
+            return
+        }
+        lastInferenceTimeMs = now
+        val window = audioBuffer.snapshot()
+
+        inferenceJob = viewModelScope.launch {
+            runCatching { noiseClassifier.classify(window) }
+                .onSuccess { prediction ->
+                    val newIntervalMs = when (prediction.state) {
+                        AiNoiseState.DYNAMIC_NOISE, AiNoiseState.ANOMALY -> 1_000L
+                        AiNoiseState.CALM -> 2_500L
+                    }
+
+                    if (prediction.state == AiNoiseState.ANOMALY &&
+                        prediction.confidence >= 0.25f &&
+                        System.currentTimeMillis() - lastAiAnomalyTriggerMs >= 3_000L
+                    ) {
+                        lastAiAnomalyTriggerMs = System.currentTimeMillis()
+                        actuator.triggerAlarm()
+                        actuator.toggleFlashlight(true)
+                        _events.send(MonitorEvent.ShowMessage("AI виявив аномалію: ${prediction.topLabel}"))
+                    }
+
+                    _state.update { current ->
+                        current.copy(
+                            aiPrediction = prediction,
+                            saveIntervalMs = newIntervalMs
+                        )
+                    }
+                }
         }
     }
 
     private fun maybeSave(db: Float, zone: NoiseZone, actionTriggered: Boolean) {
         val now = System.currentTimeMillis()
         val timeElapsed = now - lastUploadTimeMs
+        val intervalMs = _state.value.saveIntervalMs
         val deltaReached = abs(db - lastUploadedDb) >= 4f && timeElapsed >= 1_000L
-        val intervalReached = timeElapsed >= 2_500L
+        val intervalReached = timeElapsed >= intervalMs
 
         if ((intervalReached || deltaReached) && uploadJob?.isActive != true) {
             lastUploadTimeMs = now
@@ -135,12 +188,19 @@ class MonitorViewModel(app: Application) : AndroidViewModel(app) {
     private fun stopListening() {
         sensorJob?.cancel()
         sensorJob = null
+        inferenceJob?.cancel()
+        inferenceJob = null
         _state.update { it.copy(isListening = false) }
     }
 
     private fun classifyNoise(db: Float): NoiseZone = when {
-        db < 45f -> NoiseZone.QUIET
-        db <= 65f -> NoiseZone.MODERATE
+        db < 50f -> NoiseZone.QUIET
+        db <= 75f -> NoiseZone.MODERATE
         else -> NoiseZone.HAZARDOUS
+    }
+
+    override fun onCleared() {
+        noiseClassifier.close()
+        super.onCleared()
     }
 }

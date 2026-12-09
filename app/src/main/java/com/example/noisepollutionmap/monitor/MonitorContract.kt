@@ -1,5 +1,6 @@
 package com.example.noisepollutionmap.monitor
 
+import com.example.noisepollutionmap.helpers.AiPrediction
 enum class NoiseZone(val label: String) {
     QUIET("Тихо (Норма)"),
     MODERATE("Помірний шум"),
@@ -20,7 +21,9 @@ data class MonitorState(
     val isListening: Boolean = false,
     val hasPermission: Boolean = false,
     val syncStatus: SyncStatus = SyncStatus.IDLE,
-    val autoAlertActive: Boolean = false
+    val autoAlertActive: Boolean = false,
+    val aiPrediction: AiPrediction = AiPrediction(),
+    val saveIntervalMs: Long = 2_500L
 )
 
 sealed interface MonitorAction {

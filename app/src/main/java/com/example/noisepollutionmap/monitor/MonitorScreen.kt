@@ -36,6 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.example.noisepollutionmap.helpers.AiNoiseState
 
 @Composable
 fun MonitorScreen(
@@ -195,6 +198,49 @@ fun MonitorContent(
                         fontWeight = FontWeight.SemiBold,
                         color = syncColor
                     )
+                }
+            }
+
+            val ai = state.aiPrediction
+            val aiColor = when (ai.state) {
+                AiNoiseState.CALM -> Color(0xFF2E7D32)
+                AiNoiseState.DYNAMIC_NOISE -> Color(0xFFEF6C00)
+                AiNoiseState.ANOMALY -> Color(0xFFC62828)
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "AI Insights (On-Device YAMNet)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Клас: ${ai.topLabel} (${(ai.confidence * 100).toInt()}%)",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = aiColor
+                    )
+                    Text(
+                        text = "Режим: ${ai.state.label}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = aiColor
+                    )
+                    Text(
+                        text = "Частота запису в БД: кожні ${state.saveIntervalMs / 1000.0} с",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (ai.topDetails.isNotEmpty()) {
+                        Text(
+                            text = ai.topDetails.joinToString(" • "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
